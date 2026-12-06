@@ -1,0 +1,106 @@
+name: Costco 30-Day Price Adjustment Bot (Daily 8:00 AM PT)
+
+on:
+  schedule:
+    # GitHub Actions cron runs in UTC. Scheduling both 15:00 and 16:00 UTC and
+    # checking the America/Los_Angeles hour below ensures it executes at 8:00 AM
+    # year-round across both PST (UTC-8) and PDT (UTC-7).
+    - cron: "0 15 * * *"
+    - cron: "0 16 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run offline dry-run verification with mock orders instead of live check"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: costco-price-bot
+  cancel-in-progress: false
+
+jobs:
+  daily-price-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COSTCO_BOT_STORAGE_BACKEND: json
+      COSTCO_BOT_DATA_FILE: data/orders.json
+      COSTCO_BOT_TIMEZONE: America/Los_Angeles
+      COSTCO_BOT_INTAKE_MODE: ${{ vars.COSTCO_BOT_INTAKE_MODE || 'manual' }}
+      COSTCO_BOT_ALERT_CHANNEL: ${{ vars.COSTCO_BOT_ALERT_CHANNEL || 'ntfy' }}
+      COSTCO_BOT_MIN_REFUND_THRESHOLD: ${{ vars.COSTCO_BOT_MIN_REFUND_THRESHOLD || '5.00' }}
+      COSTCO_BOT_COSTCO_PRICE_ADJUSTMENT_URL: ${{ vars.COSTCO_BOT_COSTCO_PRICE_ADJUSTMENT_URL || 'https://customerservice.costco.com/app/answers/answer_view/a_id/628' }}
+      COSTCO_BOT_NOTIFY_CONFIG: ${{ secrets.COSTCO_BOT_NOTIFY_CONFIG }}
+      COSTCO_BOT_GMAIL_TOKEN: ${{ secrets.COSTCO_BOT_GMAIL_TOKEN }}
+
+    steps:
+      - name: Check America/Los_Angeles 8:00 AM DST gate
+        id: dst_gate
+        shell: python
+        run: |
+          import os
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          event = os.environ.get("GITHUB_EVENT_NAME", "")
+          now_la = datetime.now(ZoneInfo("America/Los_Angeles"))
+          should_run = (event != "schedule") or (now_la.hour == 8)
+          print(f"Event={event} | Local LA time={now_la.isoformat()} | should_run={should_run}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"should_run={'true' if should_run else 'false'}\n")
+
+      - name: Checkout private repository
+        if: steps.dst_gate.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        if: steps.dst_gate.outputs.should_run == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "pyproject.toml"
+
+      - name: Install core dependencies (no Playwright in cloud)
+        if: steps.dst_gate.outputs.should_run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          if [ "$COSTCO_BOT_INTAKE_MODE" = "gmail" ]; then
+            pip install ".[gmail]"
+          else
+            pip install .
+          fi
+
+      - name: Run offline dry-run test (when requested)
+        if: steps.dst_gate.outputs.should_run == 'true' && inputs.dry_run == 'true'
+        run: costco-bot dry-run
+
+      - name: Run daily Costco price adjustment check
+        if: steps.dst_gate.outputs.should_run == 'true' && inputs.dry_run != 'true'
+        run: python -m costco_bot.job
+
+      - name: Persist updated order state & price history back to private repo
+        if: steps.dst_gate.outputs.should_run == 'true' && inputs.dry_run != 'true'
+        run: |
+          if [ ! -f data/orders.json ]; then
+            exit 0
+          fi
+          if git diff --quiet data/orders.json && [ -z "$(git ls-files --others --exclude-standard data/orders.json)" ]; then
+            echo "No changes to data/orders.json."
+            exit 0
+          fi
+          git config user.name "costco-price-bot[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/orders.json
+          git commit -m "chore(bot): daily Costco price check $(date -u +%Y-%m-%d)"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

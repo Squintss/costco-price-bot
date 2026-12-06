@@ -1,0 +1,46 @@
+# Non-secret configuration template for Costco 30-Day Price Adjustment Bot
+# Copy to config.yaml for local overrides (config.yaml is gitignored).
+# NEVER put secrets, passwords, webhook URLs, OAuth tokens, or Costco credentials here.
+
+# Storage backend:
+#   "json"      -> Zero-card GitHub Actions private repo (default)
+#   "firestore" -> Google Cloud Firestore Native mode
+storage_backend: "json"
+data_file: "data/orders.json"
+
+gcp_project_id: ""
+gcp_region: "us-west1"
+timezone: "America/Los_Angeles"
+
+# Intake mode:
+#   "manual" -> Option B (Zero-Email Manual Mode; recommended default)
+#   "gmail"  -> Option A (Isolated Burner Gmail account, read-only OAuth)
+intake_mode: "manual"
+
+# Alert channel: "ntfy" | "discord" | "slack" | "email" | "console"
+alert_channel: "ntfy"
+
+# Secret Manager secret names (values are fetched from GCP Secret Manager at runtime)
+notify_secret_name: "costco-notify-config"
+gmail_secret_name: "costco-gmail-token"
+
+# Costco policy & alerting thresholds
+min_refund_threshold: 5.00
+price_adjustment_window_days: 30
+warehouse_reminder_days: [15, 25]
+manual_check_escalation_days: [25, 28]
+weekly_digest_interval_days: 7
+
+# Configurable Costco Customer Service Price Adjustment portal URL (never hardcoded in logic)
+costco_price_adjustment_url: "https://customerservice.costco.com/app/answers/answer_view/a_id/628"
+
+# Polite rate-limiting & circuit breaker settings
+request_delay_min_seconds: 5.0
+request_delay_max_seconds: 10.0
+request_timeout_seconds: 20.0
+circuit_breaker_consecutive_blocks: 2
+
+# Firestore collections (Native mode, default database)
+firestore_database: "(default)"
+orders_collection: "orders"
+state_collection: "bot_state"

@@ -1,0 +1,52 @@
+# Secrets & environment files (NEVER commit)
+.env
+.env.*
+*.env
+
+# GCP service account keys, OAuth client secrets & tokens
+*service-account*.json
+*service_account*.json
+*credentials*.json
+*client_secret*.json
+*oauth*.json
+*token*.json
+*.pem
+*.key
+secrets/
+
+# Local runtime config (keep config.example.yaml tracked)
+config.yaml
+config.local.yaml
+local_profile.yaml
+
+# Local Playwright persistent browser profiles & session data
+browser_profiles/
+local_browser_profile/
+.playwright/
+playwright-report/
+test-results/
+
+# Local databases & logs
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

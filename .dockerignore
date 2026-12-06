@@ -1,0 +1,34 @@
+# Exclude all local secrets, keys, tokens, and environment files from container image
+.env
+.env.*
+*.env
+*.json
+!infra/ar-cleanup-policy.json
+*.pem
+*.key
+secrets/
+config.yaml
+config.local.yaml
+local_profile.yaml
+
+# Exclude local browser profiles and Playwright data (never in cloud)
+browser_profiles/
+local_browser_profile/
+.playwright/
+
+# Exclude git, tests, docs, virtualenvs, and deployment scripts
+.git/
+.gitignore
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+tests/
+infra/
+README.md
+*.md
+*.db
+*.sqlite*
+*.log
