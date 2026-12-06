@@ -1,0 +1,101 @@
+name: Scan Costco Receipt (Phone-Friendly)
+
+on:
+  workflow_dispatch:
+    inputs:
+      receipt_text:
+        description: "Paste full receipt text (from iPhone Live Text / Costco app receipt copy)"
+        required: true
+        type: string
+      min_price:
+        description: "Skip cheap grocery items below this price (default: 15.00, use 0 for all)"
+        required: false
+        default: "15.00"
+        type: string
+      warehouse_location:
+        description: "Optional warehouse override (auto-detected from receipt when present)"
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: costco-price-bot
+  cancel-in-progress: false
+
+jobs:
+  scan-receipt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      COSTCO_BOT_STORAGE_BACKEND: gist
+      COSTCO_BOT_TIMEZONE: ${{ vars.COSTCO_BOT_TIMEZONE || 'America/Los_Angeles' }}
+      COSTCO_BOT_ALERT_CHANNEL: ${{ vars.COSTCO_BOT_ALERT_CHANNEL || 'ntfy' }}
+      COSTCO_BOT_NOTIFY_CONFIG: ${{ secrets.COSTCO_BOT_NOTIFY_CONFIG }}
+      COSTCO_BOT_GIST_ID: ${{ secrets.COSTCO_BOT_GIST_ID }}
+      COSTCO_BOT_GIST_TOKEN: ${{ secrets.COSTCO_BOT_GIST_TOKEN }}
+      INPUT_RECEIPT_TEXT: ${{ inputs.receipt_text }}
+      INPUT_MIN_PRICE: ${{ inputs.min_price }}
+      INPUT_WAREHOUSE: ${{ inputs.warehouse_location }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install zero-dependency package
+        run: pip install --no-build-isolation --no-deps . || pip install .
+
+      - name: Parse entire receipt, save to private Gist & ping phone
+        shell: python
+        run: |
+          import os
+          from datetime import datetime
+          from decimal import Decimal
+          from zoneinfo import ZoneInfo
+
+          from costco_bot.core import configure_logging, deadline_date, load_notify_secret, load_settings
+          from costco_bot.notify import Notifier
+          from costco_bot.receipt import parse_receipt_text
+          from costco_bot.store import create_store
+
+          settings = load_settings()
+          configure_logging(settings.log_level)
+          today = datetime.now(ZoneInfo(settings.timezone)).date()
+          min_p = Decimal(os.environ.get("INPUT_MIN_PRICE", "15.00").strip() or "15.00")
+          if min_p <= 0:
+              min_p = Decimal("0.01")
+
+          scan = parse_receipt_text(
+              os.environ["INPUT_RECEIPT_TEXT"],
+              fallback_date=today,
+              warehouse_override=os.environ.get("INPUT_WAREHOUSE", "").strip() or None,
+              min_item_price=min_p,
+          )
+          store = create_store(settings)
+          for order in scan.orders:
+              store.upsert_order(order)
+
+          dl = deadline_date(scan.purchase_date, settings.price_adjustment_window_days)
+          summary_lines = [
+              f"Channel: {scan.channel.value} | Purchased: {scan.purchase_date.isoformat()} | 30-Day Deadline: {dl.isoformat()}",
+              f"Warehouse: {scan.warehouse_location or 'N/A'} | Discounts applied: {scan.discounts_applied}",
+              "",
+              f"Tracked {len(scan.orders)} item(s) (skipped {scan.skipped_low_price} under ${min_p:.2f}):",
+          ]
+          for o in scan.orders:
+              summary_lines.append(f"- {o.item_name} (#{o.item_number}): ${o.price_paid:.2f} x{o.quantity} [{o.status.value}]")
+          msg = "\n".join(summary_lines)
+          print(msg)
+
+          if os.environ.get("COSTCO_BOT_NOTIFY_CONFIG", "").strip():
+              Notifier(settings, load_notify_secret(settings)).send(
+                  f"Scanned Costco Receipt: {len(scan.orders)} item(s) tracked",
+                  msg,
+                  priority="low",
+              )

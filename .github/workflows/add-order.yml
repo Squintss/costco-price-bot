@@ -1,4 +1,4 @@
-name: Add Costco Order (Phone-Friendly)
+name: Add Single Costco Order (Optional)
 
 on:
   workflow_dispatch:
@@ -12,31 +12,26 @@ on:
           - warehouse
           - online
       item_name:
-        description: "Item name (e.g., Dyson V15 Vacuum)"
+        description: "Item name"
         required: true
         type: string
       item_number:
-        description: "Costco item # from receipt or app (e.g., 1640228)"
+        description: "Costco item #"
         required: true
         type: string
       price_paid:
-        description: "Unit price paid without $ sign (e.g., 599.99)"
+        description: "Unit price paid (e.g., 599.99)"
         required: true
         type: string
       purchase_date:
-        description: "Purchase date YYYY-MM-DD (leave blank for today in LA time)"
+        description: "Purchase date YYYY-MM-DD (leave blank for today)"
         required: false
         default: ""
         type: string
       order_id:
-        description: "Order # (required for online; leave blank to auto-generate for warehouse)"
+        description: "Order # (required for online; auto-generated for warehouse)"
         required: false
         default: ""
-        type: string
-      quantity:
-        description: "Quantity purchased"
-        required: false
-        default: "1"
         type: string
       warehouse_location:
         description: "Warehouse name/# (for warehouse purchases)"
@@ -44,13 +39,12 @@ on:
         default: ""
         type: string
       product_url:
-        description: "Costco.com product link (for online purchases only)"
+        description: "Costco.com product URL (for online purchases only)"
         required: false
         default: ""
         type: string
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: costco-price-bot
@@ -60,99 +54,60 @@ jobs:
   add-order:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     env:
-      COSTCO_BOT_STORAGE_BACKEND: json
-      COSTCO_BOT_DATA_FILE: data/orders.json
-      COSTCO_BOT_TIMEZONE: America/Los_Angeles
+      COSTCO_BOT_STORAGE_BACKEND: gist
+      COSTCO_BOT_TIMEZONE: ${{ vars.COSTCO_BOT_TIMEZONE || 'America/Los_Angeles' }}
       COSTCO_BOT_ALERT_CHANNEL: ${{ vars.COSTCO_BOT_ALERT_CHANNEL || 'ntfy' }}
       COSTCO_BOT_NOTIFY_CONFIG: ${{ secrets.COSTCO_BOT_NOTIFY_CONFIG }}
+      COSTCO_BOT_GIST_ID: ${{ secrets.COSTCO_BOT_GIST_ID }}
+      COSTCO_BOT_GIST_TOKEN: ${{ secrets.COSTCO_BOT_GIST_TOKEN }}
       INPUT_CHANNEL: ${{ inputs.channel }}
       INPUT_ITEM_NAME: ${{ inputs.item_name }}
       INPUT_ITEM_NUMBER: ${{ inputs.item_number }}
       INPUT_PRICE_PAID: ${{ inputs.price_paid }}
       INPUT_PURCHASE_DATE: ${{ inputs.purchase_date }}
       INPUT_ORDER_ID: ${{ inputs.order_id }}
-      INPUT_QUANTITY: ${{ inputs.quantity }}
       INPUT_WAREHOUSE_LOCATION: ${{ inputs.warehouse_location }}
       INPUT_PRODUCT_URL: ${{ inputs.product_url }}
 
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-
-      - name: Install package
-        run: pip install --no-build-isolation --no-deps . || pip install .
-
-      - name: Add order to data/orders.json & send confirmation ping
+      - run: pip install --no-build-isolation --no-deps . || pip install .
+      - name: Save order to private Gist
         shell: python
         run: |
           import os
           from datetime import date, datetime
           from zoneinfo import ZoneInfo
-
           from costco_bot.cli import main as cli_main
           from costco_bot.core import deadline_date, load_notify_secret, load_settings
           from costco_bot.notify import Notifier
 
-          tz = ZoneInfo("America/Los_Angeles")
-          today = datetime.now(tz).date()
-          channel = os.environ["INPUT_CHANNEL"].strip()
+          today = datetime.now(ZoneInfo(os.environ.get("COSTCO_BOT_TIMEZONE", "America/Los_Angeles"))).date()
+          ch = os.environ["INPUT_CHANNEL"].strip()
           item_name = os.environ["INPUT_ITEM_NAME"].strip()
           item_num = os.environ["INPUT_ITEM_NUMBER"].strip()
           price = os.environ["INPUT_PRICE_PAID"].strip().lstrip("$")
           p_date = os.environ["INPUT_PURCHASE_DATE"].strip() or today.isoformat()
-          order_id = os.environ["INPUT_ORDER_ID"].strip()
+          order_id = os.environ["INPUT_ORDER_ID"].strip() or (f"WH-{p_date.replace('-', '')}-{item_num}" if ch == "warehouse" else "")
           if not order_id:
-              if channel == "online":
-                  raise SystemExit("Order # is required for online Costco.com purchases.")
-              order_id = f"WH-{p_date.replace('-', '')}-{item_num}"
-          qty = os.environ["INPUT_QUANTITY"].strip() or "1"
-          wh_loc = os.environ["INPUT_WAREHOUSE_LOCATION"].strip()
-          url = os.environ["INPUT_PRODUCT_URL"].strip()
-
-          argv = [
-              "add-order",
-              "--channel", channel,
-              "--order-id", order_id,
-              "--item-number", item_num,
-              "--item-name", item_name,
-              "--purchase-date", p_date,
-              "--price-paid", price,
-              "--quantity", qty,
-          ]
-          if wh_loc:
-              argv.extend(["--warehouse-location", wh_loc])
-          if url and channel == "online":
+              raise SystemExit("Order # is required for online orders.")
+          argv = ["add-order", "-c", ch, "-o", order_id, "-i", item_num, "-n", item_name, "-d", p_date, "-p", price]
+          if wh := os.environ["INPUT_WAREHOUSE_LOCATION"].strip():
+              argv.extend(["-w", wh])
+          if (url := os.environ["INPUT_PRODUCT_URL"].strip()) and ch == "online":
               argv.extend(["--url", url])
-
           cli_main(argv)
-
           settings = load_settings()
           dl = deadline_date(date.fromisoformat(p_date), settings.price_adjustment_window_days)
           if os.environ.get("COSTCO_BOT_NOTIFY_CONFIG", "").strip():
-              notifier = Notifier(settings, load_notify_secret(settings))
-              notifier.send(
+              Notifier(settings, load_notify_secret(settings)).send(
                   f"Now Tracking: {item_name[:45]}",
-                  f"Channel: {channel}\nOrder ID: {order_id}\nItem #: {item_num}\n"
-                  f"Paid: ${price} (Qty {qty})\nPurchased: {p_date}\n"
-                  f"30-Day Deadline: {dl.isoformat()}",
+                  f"Order: {order_id} | Item #{item_num} | Paid: ${price} | 30-Day Deadline: {dl.isoformat()}",
                   priority="low",
               )
-
-      - name: Commit & push updated orders
-        run: |
-          if git diff --quiet data/orders.json; then
-            echo "No changes to commit."
-            exit 0
-          fi
-          git config user.name "costco-price-bot[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/orders.json
-          git commit -m "chore(order): add tracked Costco order"
-          git pull --rebase origin "${GITHUB_REF_NAME}"
-          git push origin "HEAD:${GITHUB_REF_NAME}"

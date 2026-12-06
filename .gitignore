@@ -26,6 +26,11 @@ local_browser_profile/
 playwright-report/
 test-results/
 
+# Local personal orders, scanned receipts & email drafts (NEVER commit to a public repo)
+data/orders.json
+drafts/
+receipts/
+
 # Local databases & logs
 *.db
 *.sqlite

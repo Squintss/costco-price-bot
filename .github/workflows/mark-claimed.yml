@@ -4,17 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       order_id:
-        description: "Order ID from your alert (e.g., WH-20261206-1640228 or 1098451203)"
+        description: "Order ID from your alert"
         required: true
         type: string
       item_number:
-        description: "Optional item # (only needed if one order has multiple items)"
+        description: "Optional item # (if one order has multiple items)"
         required: false
         default: ""
         type: string
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: costco-price-bot
@@ -24,28 +23,25 @@ jobs:
   mark-claimed:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     env:
-      COSTCO_BOT_STORAGE_BACKEND: json
-      COSTCO_BOT_DATA_FILE: data/orders.json
-      COSTCO_BOT_TIMEZONE: America/Los_Angeles
+      COSTCO_BOT_STORAGE_BACKEND: gist
+      COSTCO_BOT_TIMEZONE: ${{ vars.COSTCO_BOT_TIMEZONE || 'America/Los_Angeles' }}
       COSTCO_BOT_ALERT_CHANNEL: ${{ vars.COSTCO_BOT_ALERT_CHANNEL || 'ntfy' }}
       COSTCO_BOT_NOTIFY_CONFIG: ${{ secrets.COSTCO_BOT_NOTIFY_CONFIG }}
+      COSTCO_BOT_GIST_ID: ${{ secrets.COSTCO_BOT_GIST_ID }}
+      COSTCO_BOT_GIST_TOKEN: ${{ secrets.COSTCO_BOT_GIST_TOKEN }}
       INPUT_ORDER_ID: ${{ inputs.order_id }}
       INPUT_ITEM_NUMBER: ${{ inputs.item_number }}
 
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-
-      - name: Install package
-        run: pip install --no-build-isolation --no-deps . || pip install .
-
-      - name: Mark order claimed & send confirmation ping
+      - run: pip install --no-build-isolation --no-deps . || pip install .
+      - name: Mark claimed in private Gist
         shell: python
         run: |
           import os
@@ -54,30 +50,14 @@ jobs:
           from costco_bot.notify import Notifier
 
           order_id = os.environ["INPUT_ORDER_ID"].strip()
-          item_num = os.environ["INPUT_ITEM_NUMBER"].strip()
           argv = ["mark-claimed", order_id]
-          if item_num:
-              argv.extend(["--item-number", item_num])
+          if item := os.environ["INPUT_ITEM_NUMBER"].strip():
+              argv.extend(["-i", item])
           cli_main(argv)
-
           if os.environ.get("COSTCO_BOT_NOTIFY_CONFIG", "").strip():
               settings = load_settings()
-              notifier = Notifier(settings, load_notify_secret(settings))
-              notifier.send(
+              Notifier(settings, load_notify_secret(settings)).send(
                   f"Stopped Tracking: {order_id}",
-                  f"Order {order_id} is marked as claimed and will no longer trigger alerts.",
+                  f"Order {order_id} is marked claimed.",
                   priority="low",
               )
-
-      - name: Commit & push updated orders
-        run: |
-          if git diff --quiet data/orders.json; then
-            echo "No changes to commit."
-            exit 0
-          fi
-          git config user.name "costco-price-bot[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/orders.json
-          git commit -m "chore(order): mark Costco order claimed"
-          git pull --rebase origin "${GITHUB_REF_NAME}"
-          git push origin "HEAD:${GITHUB_REF_NAME}"

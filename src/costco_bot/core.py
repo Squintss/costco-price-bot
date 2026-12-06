@@ -13,11 +13,39 @@ from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Literal
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+_ALLOWED_COSTCO_HOSTS = frozenset({"costco.com", "www.costco.com"})
+_ALLOWED_WEBHOOK_HOSTS = frozenset(
+    {"ntfy.sh", "discord.com", "discordapp.com", "canary.discord.com", "ptb.discord.com", "hooks.slack.com"}
+)
+
+
+def validate_costco_url(url: str | None) -> str | None:
+    """Strict SSRF guard: only allow public https://(www.)costco.com URLs."""
+    if not url or not url.strip():
+        return None
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in _ALLOWED_COSTCO_HOSTS or parsed.username or parsed.password:
+        raise ValueError(f"Blocked untrusted product URL (only https://www.costco.com is permitted): {redact_text(cleaned)}")
+    return cleaned
+
+
+def validate_webhook_url(url: str) -> str:
+    """Strict SSRF guard: only allow https:// notifications to approved hosts."""
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    extra = {h.strip().lower() for h in os.environ.get("COSTCO_BOT_ALLOWED_WEBHOOK_HOSTS", "").split(",") if h.strip()}
+    if parsed.scheme != "https" or not host or host not in (_ALLOWED_WEBHOOK_HOSTS | extra) or parsed.username or parsed.password:
+        raise ValueError("Blocked untrusted notification webhook host (must be HTTPS on an approved host).")
+    return url.strip()
+
 # Mandatory Redaction (Membership Numbers, Webhooks, ntfy URLs, Tracebacks)
-_LABELED_MEMBER_RE = re.compile(r"(?i)\b((?:membership|member)(?:[_\s-]*(?:number|num|no|id|#))?)\s*([:=#]|\s)\s*(['\"]?)([0-9][0-9\s-]{6,18}[0-9])\3")
-_GROUPED_12_RE = re.compile(r"\b(?:\d{4}[-\s]\d{4}[-\s]\d{4}|\d{3}[-\s]\d{3}[-\s]\d{3}[-\s]\d{3})\b")
+_LABELED_MEMBER_RE = re.compile(r"(?i)\b((?:membership|member)(?:[_ \t-]*(?:number|num|no|id|#))?)[ \t]*([:=#]|[ \t])[ \t]*(['\"]?)([0-9][0-9 \t-]{6,18}[0-9])\3")
+_GROUPED_12_RE = re.compile(r"\b(?:\d{4}[- ]\d{4}[- ]\d{4}|\d{3}[- ]\d{3}[- ]\d{3}[- ]\d{3})\b")
 _RAW_MEMBER_RE = re.compile(r"\b(?:\d{12}|1\d{10})\b")
 _WEBHOOK_RE = re.compile(r"https?://(?:(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks|hooks\.slack\.com/services|ntfy\.sh)/[^\s\"'<>]+")
 _BEARER_RE = re.compile(r"(?i)(Authorization\s*[:=]\s*Bearer\s+|Bearer\s+)([A-Za-z0-9._~+/=-]{8,})")
@@ -220,6 +248,8 @@ class Order:
         self.created_at, self.updated_at = _coerce_dt(self.created_at) or utc_now(), _coerce_dt(self.updated_at) or utc_now()
         if self.channel == Channel.WAREHOUSE:
             self.product_url = None  # Invariant I1: strict channel separation
+        elif self.product_url:
+            self.product_url = validate_costco_url(self.product_url)
         if not self.doc_id:
             self.doc_id = build_doc_id(self.channel, self.order_id, self.item_number)
 
@@ -266,8 +296,10 @@ class RunSummary:
 # Configuration & Secret Loader
 @dataclass(slots=True)
 class BotSettings:
-    storage_backend: Literal["json", "firestore"] = "json"
+    storage_backend: Literal["json", "gist", "firestore"] = "json"
     data_file: str = "data/orders.json"
+    gist_id: str = ""
+    gist_filename: str = "costco-price-bot-orders.json"
     gcp_project_id: str = ""
     gcp_region: str = "us-west1"
     timezone: str = "America/Los_Angeles"
@@ -400,6 +432,9 @@ def load_notify_secret(settings: BotSettings) -> NotifySecretConfig:
         parsed = {key: raw}
 
     cfg = NotifySecretConfig(**{k: v for k, v in parsed.items() if k in NotifySecretConfig.__dataclass_fields__})
+    for u in (cfg.ntfy_url, cfg.discord_webhook_url, cfg.slack_webhook_url):
+        if u:
+            validate_webhook_url(u)
     for sec in (cfg.ntfy_url, cfg.ntfy_token, cfg.discord_webhook_url, cfg.slack_webhook_url, cfg.smtp_password):
         register_sensitive_value(sec)
     return cfg

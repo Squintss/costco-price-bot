@@ -6,7 +6,8 @@ import json
 from datetime import date
 from decimal import Decimal
 
-from costco_bot.core import BotSettings, NotifySecretConfig, Order, redact_text
+from costco_bot.core import BotSettings, NotifySecretConfig, Order, redact_text, validate_webhook_url
+from costco_bot.receipt import build_claim_email_draft, build_mailto_url
 
 
 def format_online_price_drop_alert(
@@ -36,7 +37,19 @@ def format_online_price_drop_alert(
     ])
     if product_url:
         lines.append(f"Product Page:            {product_url}")
-    lines.extend(["", "Next Steps (Human-in-the-Loop):", f"  1. Submit via portal above (or run locally: costco-bot prepare-claim {order.order_id})", f"  2. Once submitted, stop tracking: costco-bot mark-claimed {order.order_id}"])
+    draft_subj, draft_body = build_claim_email_draft(order, current_price, portal_url, promo_end_date)
+    mailto = build_mailto_url(draft_subj, draft_body)
+    lines.extend([
+        "",
+        "Ready-to-Send Claim Email Draft (Review & Send Yourself):",
+        f"  Subject: {draft_subj}",
+        f"  Open Pre-Filled Draft: {mailto[:400]}",
+        "",
+        "Next Steps (Human-in-the-Loop):",
+        f"  1. Submit via portal above OR save .eml draft locally: costco-bot draft-claim {order.order_id}",
+        f"  2. Pre-fill online form locally: costco-bot prepare-claim {order.order_id}",
+        f"  3. Once submitted, stop tracking: costco-bot mark-claimed {order.order_id}",
+    ])
     return redact_text(title), redact_text("\n".join(lines))
 
 
@@ -126,7 +139,8 @@ class Notifier:
     def _post(url: str, data: bytes, headers: dict[str, str]) -> None:
         import urllib.request
 
-        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers, method="POST"), timeout=15) as resp:
+        safe_url = validate_webhook_url(url)
+        with urllib.request.urlopen(urllib.request.Request(safe_url, data=data, headers=headers, method="POST"), timeout=15) as resp:
             if resp.status >= 400:
                 raise RuntimeError(f"Notification delivery failed: HTTP {resp.status}")
 

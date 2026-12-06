@@ -13,7 +13,7 @@ from decimal import Decimal
 from typing import Callable, Protocol
 from urllib.parse import quote_plus
 
-from costco_bot.core import CheckStatus, Order, PriceCheckResult, coerce_money
+from costco_bot.core import CheckStatus, Order, PriceCheckResult, coerce_money, validate_costco_url
 
 logger = logging.getLogger(__name__)
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -141,8 +141,16 @@ class CostcoPublicPriceChecker:
         import urllib.error
         import urllib.request
 
+        validate_costco_url(url)
+
+        class _SafeCostcoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, hdrs, newurl):  # type: ignore[override]
+                validate_costco_url(newurl)
+                return super().redirect_request(req, fp, code, msg, hdrs, newurl)
+
+        opener = urllib.request.build_opener(_SafeCostcoRedirect())
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
                 return r.status, r.read().decode("utf-8", errors="ignore"), {k.lower(): v for k, v in r.headers.items()}
         except urllib.error.HTTPError as e:
             return e.code, (e.read().decode("utf-8", errors="ignore") if e.fp else ""), {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}

@@ -17,6 +17,7 @@ from costco_bot.core import (
 )
 from costco_bot.job import ALLOWED_GMAIL_SCOPES, execute_local_dry_run, extract_promo_offers_from_text
 from costco_bot.notify import format_online_price_drop_alert
+from costco_bot.receipt import build_claim_email_draft, build_mailto_url, ocr_receipt_image, parse_receipt_text, write_eml_draft
 from costco_bot.store import create_store
 
 
@@ -92,6 +93,18 @@ def build_parser() -> argparse.ArgumentParser:
     lp.add_argument("-i", "--item-number", default=None)
     lp.add_argument("--promo-end", default=None)
     sub.add_parser("check-promo", help="Cross-reference Costco promo text by item number.").add_argument("promo_file", type=Path)
+    sr = sub.add_parser("scan-receipt", help="Scan an entire Costco receipt photo (.jpg/.png) or text file and track all qualifying items.")
+    sr.add_argument("receipt_file", type=Path, help="Receipt photo (.jpg/.png) or plain text file.")
+    sr.add_argument("--channel", choices=["warehouse", "online"], default=None, help="Override auto-detected channel.")
+    sr.add_argument("-w", "--warehouse-location", default=None, help="Override detected warehouse location.")
+    sr.add_argument("--min-price", default="15.00", help="Skip low-cost grocery items below this price (default: 15.00).")
+
+    dc = sub.add_parser("draft-claim", help="Generate a ready-to-send .eml claim email draft (human review before Send).")
+    dc.add_argument("order_id")
+    dc.add_argument("-i", "--item-number", default=None)
+    dc.add_argument("--current-price", default=None, help="Override current sale price if checked manually.")
+    dc.add_argument("--out", type=Path, default=None, help="Optional output path for .eml draft file.")
+
     sub.add_parser("sync", help="Pull & push local data/orders.json to private GitHub repo.").add_argument("-m", "--message", default="Update tracked Costco orders")
     ag = sub.add_parser("auth-burner-gmail", help="Option A: authorize read-only Gmail OAuth for a burner account.")
     ag.add_argument("--client-secrets", required=True, type=Path)
@@ -202,6 +215,38 @@ def main(argv: list[str] | None = None) -> int:
             print(f"MATCH: {o.item_name} (Item #{o.item_number}, {o.channel.value}, Order {o.order_id}) -> ${offers[o.item_number]:.2f} off")
         if not matched:
             print(f"Scanned {len(offers)} promo offer(s); no active tracked items matched.")
+    elif args.cmd == "scan-receipt":
+        raw_text = ocr_receipt_image(args.receipt_file)
+        min_p = coerce_money(args.min_price) if float(args.min_price) > 0 else coerce_money("0.01")
+        scan = parse_receipt_text(
+            raw_text,
+            fallback_date=today,
+            channel_override=Channel(args.channel) if args.channel else None,
+            warehouse_override=args.warehouse_location,
+            min_item_price=min_p,  # type: ignore[arg-type]
+        )
+        for o in scan.orders:
+            store.upsert_order(o)
+        print(
+            f"Scanned {scan.channel.value} receipt ({scan.purchase_date.isoformat()}, "
+            f"warehouse={scan.warehouse_location or 'N/A'}): added {len(scan.orders)} item(s), "
+            f"applied {scan.discounts_applied} Instant Savings discount(s), skipped {scan.skipped_low_price} item(s) under ${args.min_price}."
+        )
+        for o in scan.orders:
+            print(f"  + {o.doc_id}: {o.item_name} (${o.price_paid:.2f} x{o.quantity}) [{o.status.value}]")
+    elif args.cmd == "draft-claim":
+        for o in _find_or_exit(store, args.order_id, args.item_number):
+            if o.channel != Channel.WAREHOUSE:
+                cur = coerce_money(args.current_price) if args.current_price else o.last_checked_price
+                if cur is None:
+                    print(f"No current price recorded for {o.doc_id}. Pass --current-price <amount>.", file=sys.stderr)
+                    return 1
+                subj, body = build_claim_email_draft(o, cur, settings.costco_price_adjustment_url, o.promo_end_date)
+                out_path = args.out or Path(f"drafts/claim_{o.order_id}_{o.item_number}.eml")
+                write_eml_draft(out_path, subj, body)
+                print(f"Saved editable email draft: {out_path}\n\nSubject: {subj}\n\n{body}\n\nMailto link:\n{build_mailto_url(subj, body)}")
+            else:
+                print(f"Warehouse item #{o.item_number}: Costco requires in-warehouse price adjustments at the Returns desk of {o.warehouse_location or 'your purchase warehouse'} (membership card only, no email).")
     return 0
 
 

@@ -1,109 +1,61 @@
-# Costco 30-Day Price Adjustment Bot (Zero-Cost Serverless)
+# Costco 30-Day Price Adjustment Bot
 
-A privacy-first Costco 30-day price adjustment tracker that runs automatically every morning at **8:00 AM `America/Los_Angeles`** even when your PC is turned off.
+An open-source, zero-cost, privacy-first Costco 30-day price adjustment tracker with **full receipt scanning**, **ready-to-send claim email drafts**, **strict online/warehouse channel separation**, and **zero third-party runtime dependencies** (pure Python 3.12 stdlib).
 
-Supports **two serverless deployment backends**:
-1. **GitHub Actions (Private Repo) — Default ($0.00 forever, zero credit card required)**
-2. **Google Cloud Run Jobs + Cloud Scheduler + Firestore Native** (ready in `infra/deploy.ps1` if you ever want to switch)
-
-## Privacy & Policy Guardrails
-- **Zero Costco Credentials in the Cloud:** Only public Costco.com product pages are checked; passwords, 2FA codes, and cookies are never stored or uploaded.
-- **Zero Primary Email Access:** Defaults to **Option B (Zero-Email Manual Mode)** via local CLI. Optional **Option A** supports strictly `gmail.readonly` OAuth on an isolated secondary burner Gmail account.
-- **Strict Channel Separation:** Costco.com online orders are checked online; Warehouse purchases are NEVER compared to online prices and instead receive Day 15 & Day 25 reminders (membership card only, no paper receipt needed).
-- **Human-in-the-Loop Claiming:** Never auto-submits forms from the cloud. Alerts include copy-paste claim fields, plus an optional local-only `prepare-claim` helper that pauses before you click Submit.
-- **No Anti-Bot / CAPTCHA Evasion:** Respects HTTP 403/429 and member-only gates cleanly with a circuit breaker, routing uncheckable items to a weekly summary + Day 25/28 urgent deadline reminders.
+Runs automatically every morning at **8:00 AM local time** on GitHub Actions (or optionally Google Cloud Run Jobs + Firestore) even when your PC is turned off.
 
 ---
 
-## 1. Local Setup & Offline Dry-Run
+## Security & Privacy First (Safe to Host Publicly)
+- **Zero Costco Credentials:** Never asks for or stores your Costco password, 2FA, or cookies.
+- **Zero Personal Data in Public Repos:** Personal receipts live in your **private (secret) GitHub Gist** (or GCP Firestore) — never committed to your public repo (`data/orders.json` is strictly gitignored and CI-enforced).
+- **Mandatory Redaction:** Scrubs Costco membership numbers, webhook/ntfy URLs, OAuth tokens, and Gist tokens from all logs, notifications, and exception tracebacks.
+- **SSRF & Supply-Chain Hardened:** Strict HTTPS domain allowlists on product fetches, redirects, and webhooks; SHA-pinned GitHub Actions; minimal `permissions: {}`; CodeQL SAST + Dependabot + Hypothesis property-based tests. See [SECURITY.md](SECURITY.md).
+- **Human-in-the-Loop Claiming:** Never auto-submits forms or auto-sends emails. Alerts include a **ready-to-send email draft** (`mailto:` link + local `.eml` generator) and copy-paste claim fields for your review.
 
+---
+
+## Seamless Receipt Scanning (No Item-by-Item Typing)
+
+### From Your iPhone (15 Seconds — Zero PC Needed)
+1. Snap a photo of your Costco receipt (or screenshot your Costco app receipt) → tap **Live Text → Select All → Copy**.
+2. Open your forked repo → **Actions → Scan Costco Receipt (Phone-Friendly) → Run workflow** → paste the receipt text → tap **Run**.
+3. The bot automatically:
+   - Scrubs your Costco membership number
+   - Extracts every item, purchase date, and warehouse location
+   - Subtracts Costco Instant Savings discount lines (e.g., `50.00-`) for exact net price paid
+   - Skips cheap grocery items under `$15.00` (configurable) and flags ineligible items (bullion/coins/Instacart)
+   - Saves everything to your **private Gist** and pings your phone with your 30-day deadline
+
+### From Your PC (Photo or Text File)
+```powershell
+# Scan a receipt photo (.jpg/.png — uses free Gemini Vision API, tesseract, or Windows native OCR) or .txt file
+costco-bot scan-receipt receipt.jpg
+
+# Generate a ready-to-send editable .eml claim email draft (opens in Mail/Outlook for your manual Send)
+costco-bot draft-claim <order_id>
+```
+
+---
+
+## Quick Setup (Fork & Deploy Free — Zero Credit Card)
+
+1. **Fork this public repository.**
+2. **Create a private (secret) GitHub Gist** named `costco-price-bot-orders.json` containing `{}` — copy its **Gist ID** from the URL.
+3. **Create a minimal `gist`-only Personal Access Token** at `github.com/settings/tokens/new?scopes=gist&description=costco-price-bot-gist` (check ONLY **`gist`** — zero repo access!).
+4. **Subscribe to a private `ntfy.sh` topic** in the free **ntfy** phone app (e.g. `costco-bot-<random-hex>`).
+5. In your fork → **Settings → Secrets and variables → Actions**, add 3 secrets:
+   - `COSTCO_BOT_NOTIFY_CONFIG`: `{"ntfy_url":"https://ntfy.sh/YOUR_PRIVATE_TOPIC"}` *(or Discord/Slack webhook JSON)*
+   - `COSTCO_BOT_GIST_ID`: your secret Gist ID
+   - `COSTCO_BOT_GIST_TOKEN`: your `gist`-only PAT
+6. Done! The bot runs daily at **8:00 AM `America/Los_Angeles`** (configurable via repo variable `COSTCO_BOT_TIMEZONE`).
+
+---
+
+## Local Development & Tests
 ```powershell
 uv venv .venv
 uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
-
-# Run unit tests
 .venv\Scripts\pytest -v
-
-# Run offline dry-run (mock online order + mock warehouse order + edge cases)
 .venv\Scripts\costco-bot dry-run
-```
-
----
-
-## 2. Deploy Free on GitHub Actions (Recommended — Zero Card)
-
-1. **Create a PRIVATE GitHub repository** (e.g., `costco-price-bot`) on [github.com/new](https://github.com/new) — **make sure Private is selected** so `data/orders.json` stays private.
-2. **Subscribe to a private `ntfy.sh` topic on your phone:**
-   - Install the free **ntfy** app (iOS/Android), tap `+`, and pick a hard-to-guess topic name like `costco-alerts-7k2m9p4x`.
-3. **Add one Repository Secret on GitHub:**
-   - Open your private repo → **Settings → Secrets and variables → Actions → New repository secret**
-   - Name: `COSTCO_BOT_NOTIFY_CONFIG`
-   - Value (ntfy.sh default):
-     ```json
-     {"ntfy_url":"https://ntfy.sh/YOUR_PRIVATE_TOPIC"}
-     ```
-     *(Or use `{"discord_webhook_url":"..."}` / `{"slack_webhook_url":"..."}` and add a Repository Variable `COSTCO_BOT_ALERT_CHANNEL=discord` or `slack`.)*
-4. **Push this project to your private repo:**
-   ```powershell
-   git init
-   git add .
-   git commit -m "Initial Costco 30-day price adjustment bot"
-   git branch -M main
-   git remote add origin https://github.com/YOUR_USERNAME/costco-price-bot.git
-   git push -u origin main
-   ```
-5. **Run a live cloud test immediately:**
-   - In GitHub → **Actions** tab → **Costco 30-Day Price Adjustment Bot (Daily 8:00 AM PT)** → **Run workflow**.
-   - Try `dry_run: true` first to see the mock alerts in the Actions log, then `dry_run: false` for a live check!
-
----
-
-## 3. Daily Local CLI Commands
-
-```powershell
-# Log a Costco.com online order
-.venv\Scripts\costco-bot add-order `
-  --channel online `
-  --order-id 1098451203 `
-  --item-number 1782491 `
-  --item-name "LG 27-inch UltraGear Monitor" `
-  --purchase-date 2026-12-01 `
-  --price-paid 269.99 `
-  --url "https://www.costco.com/..."
-
-# Log a Warehouse purchase (never cross-compared with online prices)
-.venv\Scripts\costco-bot add-order `
-  --channel warehouse `
-  --order-id WH-20261201-01 `
-  --item-number 1640228 `
-  --item-name "Dyson V15 Detect Vacuum" `
-  --purchase-date 2026-12-01 `
-  --price-paid 599.99 `
-  --warehouse-location "Costco Culver City #479"
-
-# Sync local data/orders.json changes to your private GitHub repo
-.venv\Scripts\costco-bot sync
-
-# View active tracked items, days left, and lowest seen prices
-.venv\Scripts\costco-bot status
-
-# Open manual_check_needed / member_only items in your desktop browser
-.venv\Scripts\costco-bot open-pending
-
-# Log a price you observed manually & print copy-paste claim fields if >= $5 drop
-.venv\Scripts\costco-bot log-price 1098451203 219.99 --promo-end 2026-12-24
-
-# Local-only pre-fill helper (install optional Playwright extra first; pauses before Submit)
-.venv\Scripts\costco-bot prepare-claim 1098451203
-
-# Stop tracking after you submit a claim (then run `costco-bot sync`)
-.venv\Scripts\costco-bot mark-claimed 1098451203
-```
-
----
-
-## 4. Optional Alternative: Google Cloud Deployment
-If you later decide to deploy to Google Cloud Run Jobs + Cloud Scheduler + Firestore Native, run:
-```powershell
-.\infra\deploy.ps1 -ProjectId "YOUR_PROJECT_ID" -Region "us-west1" -Timezone "America/Los_Angeles" -AlertChannel "ntfy"
 ```
