@@ -20,9 +20,9 @@ COPY config.example.yaml ./
 COPY src ./src
 
 RUN if [ "$INSTALL_GMAIL" = "true" ]; then \
-        pip install --no-cache-dir ".[gmail]"; \
+        pip install --no-cache-dir ".[gcp,gmail]"; \
     else \
-        pip install --no-cache-dir "."; \
+        pip install --no-cache-dir ".[gcp]"; \
     fi
 
 USER botuser

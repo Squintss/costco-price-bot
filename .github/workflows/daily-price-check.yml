@@ -70,14 +70,13 @@ jobs:
           cache: "pip"
           cache-dependency-path: "pyproject.toml"
 
-      - name: Install core dependencies (no Playwright in cloud)
+      - name: Install package (zero third-party deps in default mode)
         if: steps.dst_gate.outputs.should_run == 'true'
         run: |
-          python -m pip install --upgrade pip
           if [ "$COSTCO_BOT_INTAKE_MODE" = "gmail" ]; then
             pip install ".[gmail]"
           else
-            pip install .
+            pip install --no-build-isolation --no-deps . || pip install .
           fi
 
       - name: Run offline dry-run test (when requested)

@@ -4,25 +4,20 @@ build-backend = "hatchling.build"
 
 [project]
 name = "costco-price-bot"
-version = "0.1.0"
-description = "Serverless, privacy-first Costco 30-day price adjustment tracker for Google Cloud Run Jobs."
+version = "0.2.0"
+description = "Zero-dependency, privacy-first Costco 30-day price adjustment tracker."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "beautifulsoup4>=4.12.3",
-    "google-cloud-firestore>=2.19.0",
-    "google-cloud-secret-manager>=2.21.0",
-    "httpx[http2]>=0.27.2",
-    "lxml>=5.3.0",
-    "pydantic>=2.9.2",
-    "pydantic-settings>=2.6.1",
-    "pyyaml>=6.0.2",
-    "rich>=13.9.4",
-    "typer>=0.12.5",
-    "tzdata>=2024.2",
+    "tzdata>=2024.2; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
+# Optional GCP backend (Cloud Firestore + Secret Manager)
+gcp = [
+    "google-cloud-firestore>=2.19.0",
+    "google-cloud-secret-manager>=2.21.0",
+]
 # Option A only: read-only Gmail API intake for an isolated burner Gmail account
 gmail = [
     "google-api-python-client>=2.149.0",
@@ -34,12 +29,12 @@ local-claim = [
     "playwright>=1.48.0",
 ]
 dev = [
+    "hypothesis>=6.115.0",
     "pytest>=8.3.3",
-    "respx>=0.21.1",
 ]
 
 [project.scripts]
-costco-bot = "costco_bot.cli:app"
+costco-bot = "costco_bot.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/costco_bot"]
