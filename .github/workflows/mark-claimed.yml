@@ -1,0 +1,83 @@
+name: Mark Costco Order Claimed
+
+on:
+  workflow_dispatch:
+    inputs:
+      order_id:
+        description: "Order ID from your alert (e.g., WH-20261206-1640228 or 1098451203)"
+        required: true
+        type: string
+      item_number:
+        description: "Optional item # (only needed if one order has multiple items)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: costco-price-bot
+  cancel-in-progress: false
+
+jobs:
+  mark-claimed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      COSTCO_BOT_STORAGE_BACKEND: json
+      COSTCO_BOT_DATA_FILE: data/orders.json
+      COSTCO_BOT_TIMEZONE: America/Los_Angeles
+      COSTCO_BOT_ALERT_CHANNEL: ${{ vars.COSTCO_BOT_ALERT_CHANNEL || 'ntfy' }}
+      COSTCO_BOT_NOTIFY_CONFIG: ${{ secrets.COSTCO_BOT_NOTIFY_CONFIG }}
+      INPUT_ORDER_ID: ${{ inputs.order_id }}
+      INPUT_ITEM_NUMBER: ${{ inputs.item_number }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package
+        run: pip install --no-build-isolation --no-deps . || pip install .
+
+      - name: Mark order claimed & send confirmation ping
+        shell: python
+        run: |
+          import os
+          from costco_bot.cli import main as cli_main
+          from costco_bot.core import load_notify_secret, load_settings
+          from costco_bot.notify import Notifier
+
+          order_id = os.environ["INPUT_ORDER_ID"].strip()
+          item_num = os.environ["INPUT_ITEM_NUMBER"].strip()
+          argv = ["mark-claimed", order_id]
+          if item_num:
+              argv.extend(["--item-number", item_num])
+          cli_main(argv)
+
+          if os.environ.get("COSTCO_BOT_NOTIFY_CONFIG", "").strip():
+              settings = load_settings()
+              notifier = Notifier(settings, load_notify_secret(settings))
+              notifier.send(
+                  f"Stopped Tracking: {order_id}",
+                  f"Order {order_id} is marked as claimed and will no longer trigger alerts.",
+                  priority="low",
+              )
+
+      - name: Commit & push updated orders
+        run: |
+          if git diff --quiet data/orders.json; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git config user.name "costco-price-bot[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/orders.json
+          git commit -m "chore(order): mark Costco order claimed"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
