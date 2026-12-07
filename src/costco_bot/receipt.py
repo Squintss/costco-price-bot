@@ -97,7 +97,7 @@ def parse_receipt_text(
 
     # Detect purchase date
     purchase_date = fallback_date
-    for ln in lines[:15]:
+    for ln in lines:  # Costco prints the date at the bottom of warehouse receipts
         if m := _DATE_RE.search(ln):
             if parsed := _parse_date(m.group(1)):
                 purchase_date = parsed

@@ -113,3 +113,13 @@ def test_prop_receipt_scanner_never_crashes_or_leaks_membership(raw_text: str, d
         assert order.price_paid > 0
         assert order.quantity >= 1
         assert d12 not in str(order.to_dict())
+
+
+def test_warehouse_receipt_date_at_bottom_is_used():
+    from datetime import date
+    from costco_bot.receipt import parse_receipt_text
+
+    text = "ALHAMBRA #428\n" + "\n".join(f"E 10000{i:02d} ITEM{i} 20.00 N" for i in range(20)) + "\nTOTAL 400.00\n12/06/2026 17:37\n"
+    r = parse_receipt_text(text, fallback_date=date(2026, 12, 7))
+    assert r.purchase_date == date(2026, 12, 6)
+    assert r.order_id == "WH-20261206"
